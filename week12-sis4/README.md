@@ -91,3 +91,73 @@ I also expect:
 - the measured plateau a little under 200 req/s, because a request holds its worker for slightly more than the 50 ms sleep;
 - 0% errors at every level. Locust in this setup has no client timeout, so above the knee requests wait in the queue instead of failing. 0% errors above the knee does not mean the system is healthy;
 - the requirement to pass at 100 users, since 100 users is only about half of capacity.
+
+## Results
+
+From the `Aggregated` row of each `results/uN_stats.csv`. Percentiles are exactly as Locust wrote them (it rounds them), throughput is rounded to 0.1 req/s. Offered load is users x 0.95 from the prediction, throughput is what the server completed.
+
+| Users | Offered req/s | Throughput (req/s) | p50 (ms) | p95 (ms) | p99 (ms) | Error rate |
+|-------|---------------|--------------------|----------|----------|----------|------------|
+| 100 | 95 | 95.1 | 51 | 51 | 120 | 0% (0 of 6554) |
+| 150 | 143 | 142.7 | 51 | 66 | 110 | 0% (0 of 9693) |
+| 200 | 190 | 187.2 | 63 | 110 | 140 | 0% (0 of 12527) |
+| 250 | 238 | 198.9 | 260 | 310 | 350 | 0% (0 of 13108) |
+| 300 | 286 | 198.9 | 510 | 560 | 600 | 0% (0 of 12914) |
+
+Locust did not print a CPU usage warning in any of the five runs.
+
+**Requirement at 100 users: pass.** p95 51 ms (under 100), p99 120 ms (under 150), 0% errors, over 68 s.
+
+The same thresholds still hold at 150 users (p95 66, p99 110). At 200 users they fail: p95 is 110 ms.
+
+## Prediction vs measured
+
+| Users | Predicted | Measured | Verdict |
+|-------|-----------|----------|---------|
+| 100 | 95 req/s, about 50 ms | 95.1 req/s, p50 51 ms | right |
+| 150 | 143 req/s, about 50 ms | 142.7 req/s, p50 51 ms | right |
+| 200 | 190 req/s or a bit less, median 50 ms, p95 starts to grow | 187.2 req/s, p50 63 ms, p95 110 ms | throughput right, latency worse than I said |
+| 250 | 200 req/s, mean about 250 ms | 198.9 req/s, p50 260 ms | close |
+| 300 | 200 req/s, mean about 500 ms | 198.9 req/s, p50 510 ms | close |
+
+The errors were 0% everywhere, as predicted. That is not a sign of health: at 300 users every request waited about half a second, and nothing in the setup turns waiting into a failure.
+
+### Where the gap comes from
+
+Capacity is 198.9, not 200. If 10 workers complete 198.9 req/s, one request holds a worker for 10 / 198.9 = 50.3 ms, not 50 ms. Two things in `target.py` can add that 0.3 ms:
+
+- `time.sleep(0.05)` never sleeps exactly 50 ms, it can only overshoot;
+- the `with gate:` block also wraps `json.dumps`, `send_response`, the headers and `wfile.write`, so the gated time is the sleep plus building and sending the response.
+
+I could not split the 0.3 ms between the two without timing inside the handler, which I did not do. The client side adds a bit more on top: the fastest request Locust saw was 50.5 ms and the median at 100 users was 51 ms, so loopback plus Locust's own request handling is under 1 ms. Locust and the target shared the machine, but with 12 CPUs and no CPU warning from Locust I do not think the load generator held the numbers down. I did not measure the target's own CPU use.
+
+At 200 users there was more queueing than I expected. At 187.2 req/s the workers are 94% busy, and at that utilisation requests already wait for a free worker some of the time. The closed model still explains the throughput if I plug in the measured mean response time of 71.6 ms instead of 50: 200 / (1.0 + 0.0716) = 186.6 req/s, against 187.2 measured. My mistake was assuming the median stays at 50 ms right up to the knee.
+
+Above the knee the formula works once I use the measured plateau. Mean R = N / X - Z:
+
+| Users | R from N / 198.9 - 1.0 | Measured p50 | Measured mean |
+|-------|------------------------|--------------|---------------|
+| 250 | 257 ms | 260 ms | 259.6 ms |
+| 300 | 508 ms | 510 ms | 506.3 ms |
+
+The extra users just sit in the queue, so p50 lands on the mean, and p95 and p99 are only 50 to 90 ms above it.
+
+The 1.3 s outliers. Every level has a maximum of 1.4 to 3.2 s and a 99.9th percentile of 1300 ms or more. In `results/u100_stats_history.csv` the maximum of 1399 ms is already there 3 s after the stats reset, and the cumulative p99 then falls from 1300 ms (9 s) to 260 ms (27 s) and 120 ms (end). So the slow requests come right after spawning, when every new user opens its first connection at once. My guess is the listen queue: `ThreadingHTTPServer` keeps the default `request_queue_size = 5`, so in a burst of new connections some SYNs are dropped and the client retries after about 1 s. I did not capture packets to prove it. It matters for the requirement, because the p99 of 120 ms at 100 users is mostly this start-up tail, not steady state.
+
+The target's stderr also printed 72 `BrokenPipeError` and 12 `ConnectionResetError` across the five runs. I believe these are requests still in flight when Locust stopped and closed its connections, since Locust recorded no failures, but I did not check which run each came from.
+
+## Where the knee is
+
+Throughput rises with users up to 200 (95.1, 142.7, 187.2) and stops at 250 and 300 (198.9 both). So the knee is between 200 and 250 users. The point estimate is plateau x (Z + S) = 198.9 x 1.05 = about 209 users, which matches the predicted 210.
+
+For the requirement the useful limit is lower: p95 already crosses 100 ms at 200 users, so with these thresholds the system is good for somewhere between 150 and 200 users.
+
+## Conclusion
+
+Doubling `WORKERS` from 5 to 10 doubled the capacity to 198.9 req/s and moved the knee to about 209 users, as Little's Law said. The requirement holds at 100 and 150 users and fails at 200.
+
+On a real system I would first find what plays the part of `WORKERS`: the size of the web server's worker or thread pool and of the database connection pool, and check which one fills first under this load (pool wait time, active connections). Raising it only helps if the requests are waiting, like the `sleep` here. If they are using CPU, more workers just share the same cores and the knee does not move. I would also raise the listen backlog and rerun with a longer ramp, so the p99 reflects steady state rather than connection setup.
+
+## AI appendix
+
+TODO
