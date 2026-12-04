@@ -12,6 +12,7 @@ The running feature for this course is a money transfer with SMS verification in
 | 4 | [week4-sis1](week4-sis1/README.md) | Documentation pack: test plan, 12 test cases, RTM, SMS release checklist, 3 defect reports, AI appendix |
 | 6 | [week6-sis2](week6-sis2/README.md) | SIS 2: Playwright end-to-end suite for the Toolshop (5 test cases, page objects, fixtures), Description, Prompt and Review files |
 | 8 | [.github/workflows/playwright.yml](.github/workflows/playwright.yml) | SIS 3: GitHub Actions pipeline for the SIS 2 suite, 4 shards merged by [week6-sis2/merge.config.ts](week6-sis2/merge.config.ts) into one HTML and JUnit report; details in [week6-sis2/README.md#ci](week6-sis2/README.md#ci) |
+| 12 | [week12-sis4](week12-sis4/README.md) | SIS 4: Locust performance test of the week 12 practice server with 10 workers, 5 load levels (100 to 300 users), prediction, results table, knee and gap analysis |
 
 Week 4 traces back to Week 3. It keeps the Week 3 requirement and test case IDs, and its product risks come from the Week 3 invalid state transitions.
 
