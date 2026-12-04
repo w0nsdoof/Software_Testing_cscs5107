@@ -19,11 +19,10 @@ python3 target.py
 Terminal 2, Locust. I used `uv` so the Locust version is pinned without touching the system Python:
 
 ```bash
-uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 100 -r 50 -t 70s --reset-stats --csv results/u100 --only-summary
-uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 150 -r 50 -t 70s --reset-stats --csv results/u150 --only-summary
-uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 200 -r 50 -t 70s --reset-stats --csv results/u200 --only-summary
-uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 250 -r 50 -t 70s --reset-stats --csv results/u250 --only-summary
-uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 300 -r 50 -t 70s --reset-stats --csv results/u300 --only-summary
+for u in 100 150 200 250 300; do
+  uv run --no-project --with locust==2.48.0 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u $u -r 50 -t 70s --reset-stats --csv results/u$u --only-summary
+  sleep 10
+done
 ```
 
 Without `uv` it is the same with plain pip:
@@ -33,20 +32,20 @@ pip install locust==2.48.0
 locust -f locustfile.py --host http://127.0.0.1:8000 --headless -u 100 -r 50 -t 70s --reset-stats --csv results/u100 --only-summary
 ```
 
-One level at a time, with a 10 s pause between levels, and the same target process for all of them. Each run writes `results/uN_stats.csv`, `uN_stats_history.csv`, `uN_failures.csv` and `uN_exceptions.csv`.
+The same target process served all levels. Each run writes `results/uN_stats.csv`, `uN_stats_history.csv`, `uN_failures.csv` and `uN_exceptions.csv`.
 
 ## Conditions
 
 | What | Value |
 |------|-------|
 | Machine | My desktop PC: AMD Ryzen 5 7500F, 6 cores, 12 threads |
-| OS | Windows host, Ubuntu 26.04.1 LTS under WSL2, kernel `6.18.33.2-microsoft-standard-WSL2`. I could not read the Windows version from inside WSL |
+| OS | Windows 11 host, Ubuntu 26.04.1 LTS under WSL2, kernel `6.18.33.2-microsoft-standard-WSL2` |
 | Visible to WSL2 | 12 CPUs, 15 GB RAM (`lscpu`, `free -g`) |
 | Target | `target.py` on system `python3` 3.14.4 |
 | Load generator | Locust 2.48.0 on Python 3.13.15 (through `uv`), one process, same machine as the target |
 | Network | Loopback only, `127.0.0.1:8000` |
 | Load profile | 100, 150, 200, 250, 300 users, spawn rate 50 users/s, 70 s per level |
-| Duration | `--reset-stats` clears the stats when spawning ends (2 to 6 s), so every level has at least 64 s of steady-state data |
+| Duration | `--reset-stats` clears the stats when spawning ends (1 to 5 s): at least 65 s of data after spawning ends |
 | Data | None. Both endpoints are stateless and return a fixed JSON body of about 30 bytes |
 
 ## What I changed in the target
@@ -94,7 +93,7 @@ I also expect:
 
 ## Results
 
-From the `Aggregated` row of each `results/uN_stats.csv`. Percentiles are exactly as Locust wrote them (it rounds them), throughput is rounded to 0.1 req/s. Offered load is users x 0.95 from the prediction, throughput is what the server completed.
+From the `Aggregated` row of each `results/uN_stats.csv`. Percentiles are exactly as Locust wrote them (it rounds them), throughput is rounded to 0.1 req/s. Offered load is users / 1.05 from the prediction, throughput is what the server completed.
 
 | Users | Offered req/s | Throughput (req/s) | p50 (ms) | p95 (ms) | p99 (ms) | Error rate |
 |-------|---------------|--------------------|----------|----------|----------|------------|
@@ -106,7 +105,7 @@ From the `Aggregated` row of each `results/uN_stats.csv`. Percentiles are exactl
 
 Locust did not print a CPU usage warning in any of the five runs.
 
-**Requirement at 100 users: pass.** p95 51 ms (under 100), p99 120 ms (under 150), 0% errors, over 68 s.
+**Requirement at 100 users: pass.** p95 51 ms (under 100), p99 120 ms (under 150), 0% errors, over 68 s. The p99 pass depends on the window: at 60 s it was still 170 ms, all from the start-up tail (see the outliers below), while p95 51 ms and p98 56 ms are well inside.
 
 The same thresholds still hold at 150 users (p95 66, p99 110). At 200 users they fail: p95 is 110 ms.
 
@@ -129,7 +128,7 @@ Capacity is 198.9, not 200. If 10 workers complete 198.9 req/s, one request hold
 - `time.sleep(0.05)` never sleeps exactly 50 ms, it can only overshoot;
 - the `with gate:` block also wraps `json.dumps`, `send_response`, the headers and `wfile.write`, so the gated time is the sleep plus building and sending the response.
 
-I could not split the 0.3 ms between the two without timing inside the handler, which I did not do. The client side adds a bit more on top: the fastest request Locust saw was 50.5 ms and the median at 100 users was 51 ms, so loopback plus Locust's own request handling is under 1 ms. Locust and the target shared the machine, but with 12 CPUs and no CPU warning from Locust I do not think the load generator held the numbers down. I did not measure the target's own CPU use.
+I could not split the 0.3 ms between the two without timing inside the handler, which I did not do. Outside the gate: the fastest request Locust saw was 50.5 ms and the rounded median at 100 users 51 ms, so loopback, Locust and the rest of the server work take about 1 ms. Locust and the target shared the machine, but with 12 CPUs and no CPU warning from Locust I do not think the load generator held the numbers down. I did not measure the target's own CPU use.
 
 At 200 users there was more queueing than I expected. At 187.2 req/s the workers are 94% busy, and at that utilisation requests already wait for a free worker some of the time. The closed model still explains the throughput if I plug in the measured mean response time of 71.6 ms instead of 50: 200 / (1.0 + 0.0716) = 186.6 req/s, against 187.2 measured. My mistake was assuming the median stays at 50 ms right up to the knee.
 
@@ -142,9 +141,7 @@ Above the knee the formula works once I use the measured plateau. Mean R = N / X
 
 The extra users just sit in the queue, so p50 lands on the mean, and p95 and p99 are only 50 to 90 ms above it.
 
-The 1.3 s outliers. Every level has a maximum of 1.4 to 3.2 s and a 99.9th percentile of 1300 ms or more. In `results/u100_stats_history.csv` the maximum of 1399 ms is already there 3 s after the stats reset, and the cumulative p99 then falls from 1300 ms (9 s) to 260 ms (27 s) and 120 ms (end). So the slow requests come right after spawning, when every new user opens its first connection at once. My guess is the listen queue: `ThreadingHTTPServer` keeps the default `request_queue_size = 5`, so in a burst of new connections some SYNs are dropped and the client retries after about 1 s. I did not capture packets to prove it. It matters for the requirement, because the p99 of 120 ms at 100 users is mostly this start-up tail, not steady state.
-
-The target's stderr also printed 72 `BrokenPipeError` and 12 `ConnectionResetError` across the five runs. I believe these are requests still in flight when Locust stopped and closed its connections, since Locust recorded no failures, but I did not check which run each came from.
+The 1.3 s outliers. Every level has a maximum of 1.4 to 3.2 s and a 99.9th percentile of 1300 ms or more. In `results/u100_stats_history.csv` the 1399 ms maximum is already there 2 s into the run, and the cumulative p99 stays at 1100 to 1300 ms until 20 s, then drops to 300 ms at 21 s and 120 ms at the end. So the slow requests come right after spawning, when every new user opens its first connection at once. My guess is the listen queue: `ThreadingHTTPServer` keeps the default `request_queue_size = 5`, so some SYNs in the burst are dropped and the client retries after about 1 s. I did not capture packets to prove it. The p99 of 120 ms at 100 users is mostly this tail, not steady state.
 
 ## Where the knee is
 
@@ -154,10 +151,10 @@ For the requirement the useful limit is lower: p95 already crosses 100 ms at 200
 
 ## Conclusion
 
-Doubling `WORKERS` from 5 to 10 doubled the capacity to 198.9 req/s and moved the knee to about 209 users, as Little's Law said. The requirement holds at 100 and 150 users and fails at 200.
+Doubling `WORKERS` to 10 took capacity from the class version's theoretical 100 req/s to a measured 198.9 and the knee to about 209 users, as Little's Law said. The requirement holds at 100 and 150 users and fails at 200.
 
-On a real system I would first find what plays the part of `WORKERS`: the size of the web server's worker or thread pool and of the database connection pool, and check which one fills first under this load (pool wait time, active connections). Raising it only helps if the requests are waiting, like the `sleep` here. If they are using CPU, more workers just share the same cores and the knee does not move. I would also raise the listen backlog and rerun with a longer ramp, so the p99 reflects steady state rather than connection setup.
+On a real system I would first find what plays the part of `WORKERS`: the size of the web server's worker or thread pool and of the database connection pool, and check which one fills first under this load (pool wait time, active connections). Raising it only helps if the requests are waiting, like the `sleep` here. If they are using CPU, more workers just share the same cores and the knee does not move. To test the backlog guess I would rerun with a larger `request_queue_size` or a slower ramp and see if the start-up tail goes away.
 
 ## AI appendix
 
-TODO
+I used Claude Code to brainstorm edge cases in the plan, implement `target.py`, `locustfile.py` and the write-up from my plan, and sanity-check the final numbers against `results/*.csv`. The test design, parameter choices (`WORKERS = 10`, the five load levels), and verification of the results are mine. Details are in [ai-appendix.md](ai-appendix.md).
